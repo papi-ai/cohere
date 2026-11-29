@@ -39,6 +39,7 @@ final class CohereProviderFactory extends AbstractProviderFactory
         return [
             new Setting('api_key', true, 'Cohere API key'),
             new Setting('model', false, 'Default model, used when a request names none'),
+            ...$this->timeoutSettings(),
         ];
     }
 
@@ -47,6 +48,7 @@ final class CohereProviderFactory extends AbstractProviderFactory
         return new CohereProvider(...$this->argumentsGiven([
             'apiKey' => $values->string('api_key'),
             'defaultModel' => $values->stringOrNull('model'),
+            'timeouts' => $values->timeouts(),
         ]));
     }
 }
