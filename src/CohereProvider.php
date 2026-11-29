@@ -22,6 +22,7 @@ use PapiAI\Core\EmbeddingResponse;
 use PapiAI\Core\Exception\AuthenticationException;
 use PapiAI\Core\Exception\ProviderException;
 use PapiAI\Core\Exception\RateLimitException;
+use PapiAI\Core\Http\Timeouts;
 use PapiAI\Core\Message;
 use PapiAI\Core\Response;
 use PapiAI\Core\Role;
@@ -67,10 +68,12 @@ class CohereProvider implements ProviderInterface, EmbeddingProviderInterface, T
     /**
      * @param string $apiKey      Cohere API key used as Bearer token
      * @param string $defaultModel Default model for chat requests
+     * @param Timeouts $timeouts How long to wait on the network
      */
     public function __construct(
         private readonly string $apiKey,
         private readonly string $defaultModel = self::MODEL_COMMAND_A_PLUS,
+        private readonly Timeouts $timeouts = new Timeouts(),
     ) {
     }
 
@@ -404,6 +407,14 @@ class CohereProvider implements ProviderInterface, EmbeddingProviderInterface, T
     }
 
     /**
+     * The URL chat and streaming post to. Protected so a test double can point it elsewhere.
+     */
+    protected function chatUrl(): string
+    {
+        return self::CHAT_API_URL;
+    }
+
+    /**
      * Make a synchronous chat API request via cURL.
      *
      * @param array<string, mixed> $payload JSON-encodable request body
@@ -414,7 +425,7 @@ class CohereProvider implements ProviderInterface, EmbeddingProviderInterface, T
      */
     protected function request(array $payload): array
     {
-        $ch = curl_init(self::CHAT_API_URL);
+        $ch = curl_init($this->chatUrl());
 
         curl_setopt_array($ch, [
             CURLOPT_POST => true,
@@ -425,8 +436,10 @@ class CohereProvider implements ProviderInterface, EmbeddingProviderInterface, T
                 'Authorization: Bearer ' . $this->apiKey,
             ],
         ]);
+        $this->timeouts->applyTo($ch);
 
         $response = curl_exec($ch);
+        $this->timeouts->throwIfTimedOut($ch, $this->getName());
         $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
         $error = curl_error($ch);
 
@@ -457,7 +470,7 @@ class CohereProvider implements ProviderInterface, EmbeddingProviderInterface, T
      */
     protected function streamRequest(array $payload): Generator
     {
-        $ch = curl_init(self::CHAT_API_URL);
+        $ch = curl_init($this->chatUrl());
 
         $buffer = '';
         curl_setopt_array($ch, [
@@ -473,8 +486,10 @@ class CohereProvider implements ProviderInterface, EmbeddingProviderInterface, T
                 return strlen($data);
             },
         ]);
+        $this->timeouts->applyToStream($ch);
 
         curl_exec($ch);
+        $this->timeouts->throwIfTimedOut($ch, $this->getName());
 
         yield from $this->eventsIn((int) curl_getinfo($ch, CURLINFO_HTTP_CODE), curl_error($ch), $buffer);
     }
@@ -539,8 +554,10 @@ class CohereProvider implements ProviderInterface, EmbeddingProviderInterface, T
                 'Authorization: Bearer ' . $this->apiKey,
             ],
         ]);
+        $this->timeouts->applyTo($ch);
 
         $response = curl_exec($ch);
+        $this->timeouts->throwIfTimedOut($ch, $this->getName());
         $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
         $error = curl_error($ch);
 
