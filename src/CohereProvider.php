@@ -18,10 +18,14 @@ use Generator;
 use PapiAI\Core\Contracts\EmbeddingProviderInterface;
 use PapiAI\Core\Contracts\ProviderInterface;
 use PapiAI\Core\Contracts\ToolSelectableInterface;
+use PapiAI\Core\Contracts\TransportInterface;
 use PapiAI\Core\EmbeddingResponse;
 use PapiAI\Core\Exception\AuthenticationException;
 use PapiAI\Core\Exception\ProviderException;
 use PapiAI\Core\Exception\RateLimitException;
+use PapiAI\Core\Http\CurlTransport;
+use PapiAI\Core\Http\HttpRequest;
+use PapiAI\Core\Http\ProviderTransport;
 use PapiAI\Core\Http\Timeouts;
 use PapiAI\Core\Message;
 use PapiAI\Core\Response;
@@ -65,16 +69,21 @@ class CohereProvider implements ProviderInterface, EmbeddingProviderInterface, T
     public const MODEL_EMBED_ENGLISH = CohereModel::EmbedEnglish->value;
     public const MODEL_EMBED_MULTILINGUAL = CohereModel::EmbedMultilingual->value;
 
+    private readonly ProviderTransport $http;
+
     /**
      * @param string $apiKey      Cohere API key used as Bearer token
      * @param string $defaultModel Default model for chat requests
      * @param Timeouts $timeouts How long to wait on the network
+     * @param TransportInterface|null $transport What carries the requests; a CurlTransport with those timeouts unless given
      */
     public function __construct(
         private readonly string $apiKey,
         private readonly string $defaultModel = self::MODEL_COMMAND_A_PLUS,
         private readonly Timeouts $timeouts = new Timeouts(),
+        ?TransportInterface $transport = null,
     ) {
+        $this->http = new ProviderTransport($this->getName(), $transport ?? new CurlTransport($timeouts));
     }
 
     /**
@@ -415,40 +424,24 @@ class CohereProvider implements ProviderInterface, EmbeddingProviderInterface, T
     }
 
     /**
-     * Make a synchronous chat API request via cURL.
+     * Make a synchronous chat API request.
      *
      * @param array<string, mixed> $payload JSON-encodable request body
      *
      * @return array<string, mixed> Decoded JSON response
      *
-     * @throws ProviderException When the cURL request fails or API returns an error
+     * @throws ProviderException When the request gets no answer or the API returns an error
      */
     protected function request(array $payload): array
     {
-        $ch = curl_init($this->chatUrl());
-
-        curl_setopt_array($ch, [
-            CURLOPT_POST => true,
-            CURLOPT_POSTFIELDS => json_encode($payload),
-            CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_HTTPHEADER => [
-                'Content-Type: application/json',
-                'Authorization: Bearer ' . $this->apiKey,
-            ],
-        ]);
-        $this->timeouts->applyTo($ch);
-
-        $response = curl_exec($ch);
-        $this->timeouts->throwIfTimedOut($ch, $this->getName());
-        $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-        $error = curl_error($ch);
-
-        if ($error !== '') {
-            throw new ProviderException(
-                "Cohere API request failed: {$error}",
-                'cohere',
-            );
-        }
+        $answer = $this->http->send(new HttpRequest(
+            'POST',
+            $this->chatUrl(),
+            ['Content-Type: application/json', 'Authorization: Bearer ' . $this->apiKey],
+            (string) json_encode($payload),
+        ));
+        $response = $answer->body;
+        $httpCode = $answer->status;
 
         $data = json_decode($response, true);
 
@@ -470,33 +463,29 @@ class CohereProvider implements ProviderInterface, EmbeddingProviderInterface, T
      */
     protected function streamRequest(array $payload): Generator
     {
-        $ch = curl_init($this->chatUrl());
+        $stream = $this->http->stream(new HttpRequest(
+            'POST',
+            $this->chatUrl(),
+            ['Content-Type: application/json', 'Authorization: Bearer ' . $this->apiKey],
+            (string) json_encode($payload),
+        ));
 
-        $buffer = '';
-        curl_setopt_array($ch, [
-            CURLOPT_POST => true,
-            CURLOPT_POSTFIELDS => json_encode($payload),
-            CURLOPT_HTTPHEADER => [
-                'Content-Type: application/json',
-                'Authorization: Bearer ' . $this->apiKey,
-            ],
-            CURLOPT_WRITEFUNCTION => function ($ch, $data) use (&$buffer) {
-                $buffer .= $data;
+        if ($stream->status >= 400) {
+            yield from $this->eventsIn($stream->status, '', $stream->body());
 
-                return strlen($data);
-            },
-        ]);
-        $this->timeouts->applyToStream($ch);
+            return;
+        }
 
-        curl_exec($ch);
-        $this->timeouts->throwIfTimedOut($ch, $this->getName());
-
-        yield from $this->eventsIn((int) curl_getinfo($ch, CURLINFO_HTTP_CODE), curl_error($ch), $buffer);
+        foreach ($stream->lines() as $line) {
+            yield from $this->eventsIn($stream->status, '', $line);
+        }
     }
 
     /**
      * The events of a streamed response, or the failure that came in their place: a request
      * that never reached the API, or one it refused.
+     *
+     * @param string $transportError Deprecated: the transport reports a request that got no answer, so nothing is passed here
      *
      * @return Generator<int, array<array-key, mixed>>
      */
@@ -533,40 +522,24 @@ class CohereProvider implements ProviderInterface, EmbeddingProviderInterface, T
     }
 
     /**
-     * Make an embeddings API request via cURL.
+     * Make an embeddings API request.
      *
      * @param array<string, mixed> $payload JSON-encodable request body
      *
      * @return array<string, mixed> Decoded JSON response
      *
-     * @throws ProviderException When the cURL request fails or API returns an error
+     * @throws ProviderException When the request gets no answer or the API returns an error
      */
     protected function embeddingRequest(array $payload): array
     {
-        $ch = curl_init(self::EMBED_API_URL);
-
-        curl_setopt_array($ch, [
-            CURLOPT_POST => true,
-            CURLOPT_POSTFIELDS => json_encode($payload),
-            CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_HTTPHEADER => [
-                'Content-Type: application/json',
-                'Authorization: Bearer ' . $this->apiKey,
-            ],
-        ]);
-        $this->timeouts->applyTo($ch);
-
-        $response = curl_exec($ch);
-        $this->timeouts->throwIfTimedOut($ch, $this->getName());
-        $httpCode = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-        $error = curl_error($ch);
-
-        if ($error !== '') {
-            throw new ProviderException(
-                "Cohere Embeddings API request failed: {$error}",
-                'cohere',
-            );
-        }
+        $answer = $this->http->send(new HttpRequest(
+            'POST',
+            self::EMBED_API_URL,
+            ['Content-Type: application/json', 'Authorization: Bearer ' . $this->apiKey],
+            (string) json_encode($payload),
+        ));
+        $response = $answer->body;
+        $httpCode = $answer->status;
 
         $data = json_decode($response, true);
 
