@@ -55,6 +55,10 @@ CohereProvider::MODEL_EMBED_MULTILINGUAL  // 'embed-multilingual-v3.0'
 | Streaming | Yes |
 | Tool calling | Yes |
 | Embeddings | Yes |
+| Structured output | Yes |
+
+The schema is enforced by Cohere on a request without tools, and stated in the prompt by the agent
+on every request.
 
 Cohere uses its own v2 Chat API format, which is not OpenAI-compatible. The PapiAI provider handles all format conversion transparently, so you use the same unified API as with any other provider.
 
@@ -105,4 +109,4 @@ made.
 
 - PHP 8.2+
 - `ext-curl`
-- `papi-ai/papi-core` ^0.14
+- `papi-ai/papi-core`, which Composer installs alongside
